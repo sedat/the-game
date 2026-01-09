@@ -252,18 +252,26 @@ export class FarmScene extends Phaser.Scene {
   }
 
   private initializeGame(): void {
-    // Parse URL params for multiplayer
-    const { seed, roomId } = this.parseUrlParams();
+    // Parse URL params for multiplayer and debug
+    const { seed, roomId, debug, forceBiome } = this.parseUrlParams();
     this.mapSeed = seed;
     this.roomId = roomId;
     this.isMultiplayer = roomId !== null;
 
     // Create map (procedural or hand-crafted)
     const farmMap = USE_PROCEDURAL
-      ? new MapGenerator(seed).generate(MAP_WIDTH, MAP_HEIGHT)
+      ? new MapGenerator(seed, { debug: !!debug }).generate(MAP_WIDTH, MAP_HEIGHT)
       : createFarmMap();
 
     console.log(`World generated! Size: ${farmMap.width}x${farmMap.height}, Seed: ${seed}`);
+
+    // Log debug info
+    if (debug) {
+      console.log(`Debug mode: ${debug}`);
+    }
+    if (forceBiome) {
+      console.log(`Force biome: ${forceBiome} (not yet implemented - use different seeds to get different biome distributions)`);
+    }
 
     // Create tile manager and render map
     this.tileManager = new TileManager(this);
@@ -344,11 +352,14 @@ export class FarmScene extends Phaser.Scene {
     this.isInitialized = true;
   }
 
-  private parseUrlParams(): { seed: string; roomId: string | null } {
+  private parseUrlParams(): { seed: string; roomId: string | null; debug: string | null; forceBiome: string | null } {
     const params = MultiplayerManager.parseUrlParams();
+    const urlParams = new URLSearchParams(window.location.search);
     return {
       seed: params.seed || 'farm',
       roomId: params.roomId,
+      debug: urlParams.get('debug'),
+      forceBiome: urlParams.get('biome'),
     };
   }
 

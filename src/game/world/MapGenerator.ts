@@ -10,18 +10,55 @@ interface NoiseConfig {
   lacunarity: number;
 }
 
+// Configurable noise parameters (can be overridden via constructor)
+export interface GeneratorConfig {
+  elevation: NoiseConfig;
+  moisture: NoiseConfig;
+  temperature: NoiseConfig;
+  resource: NoiseConfig;
+  // Resource density multipliers per biome
+  resourceDensity: Partial<Record<BiomeType, number>>;
+  // Enable debug mode
+  debug?: boolean;
+}
+
+const DEFAULT_CONFIG: GeneratorConfig = {
+  elevation: { scale: 0.02, octaves: 4, persistence: 0.5, lacunarity: 2 },
+  moisture: { scale: 0.03, octaves: 3, persistence: 0.4, lacunarity: 2 },
+  temperature: { scale: 0.025, octaves: 2, persistence: 0.3, lacunarity: 2 },
+  resource: { scale: 0.1, octaves: 1, persistence: 0.5, lacunarity: 2 },
+  resourceDensity: {
+    [BiomeType.FOREST]: 1.2,     // Denser trees
+    [BiomeType.PLAINS]: 0.8,     // More sparse
+    [BiomeType.DESERT]: 0.5,     // Very sparse
+    [BiomeType.MOUNTAINS]: 1.0,
+    [BiomeType.SWAMP]: 0.9,
+    [BiomeType.TUNDRA]: 0.6,
+    [BiomeType.BEACH]: 0.4,
+    [BiomeType.OCEAN]: 0,
+  },
+  debug: false,
+};
+
 export class MapGenerator {
   private elevationNoise: NoiseFunction2D;
   private moistureNoise: NoiseFunction2D;
   private temperatureNoise: NoiseFunction2D;
   private resourceNoise: NoiseFunction2D;
+  private transitionNoise: NoiseFunction2D;
+  private config: GeneratorConfig;
+  private seed: string;
 
-  constructor(seed: string = 'default') {
+  constructor(seed: string = 'default', config: Partial<GeneratorConfig> = {}) {
+    this.seed = seed;
+    this.config = { ...DEFAULT_CONFIG, ...config };
+
     // Create separate noise functions for different terrain aspects
     this.elevationNoise = createNoise2D(this.hashSeed(seed + 'elevation'));
     this.moistureNoise = createNoise2D(this.hashSeed(seed + 'moisture'));
     this.temperatureNoise = createNoise2D(this.hashSeed(seed + 'temperature'));
     this.resourceNoise = createNoise2D(this.hashSeed(seed + 'resource'));
+    this.transitionNoise = createNoise2D(this.hashSeed(seed + 'transition'));
   }
 
   private hashSeed(seed: string): () => number {
@@ -44,29 +81,30 @@ export class MapGenerator {
     // First pass: Generate base terrain and biomes
     const biomeMap: BiomeType[][] = [];
     const elevationMap: number[][] = [];
+    const moistureMap: number[][] = [];
 
     for (let y = 0; y < height; y++) {
       const groundRow: number[] = [];
       const objectRow: number[] = [];
 
       for (let x = 0; x < width; x++) {
-        // Generate noise values
+        // Generate noise values using configurable parameters
         const elevation = this.getMultiOctaveNoise(
           this.elevationNoise,
           x, y,
-          { scale: 0.02, octaves: 4, persistence: 0.5, lacunarity: 2 }
+          this.config.elevation
         );
 
         const moisture = this.getMultiOctaveNoise(
           this.moistureNoise,
           x, y,
-          { scale: 0.03, octaves: 3, persistence: 0.4, lacunarity: 2 }
+          this.config.moisture
         );
 
         const temperature = this.getMultiOctaveNoise(
           this.temperatureNoise,
           x, y,
-          { scale: 0.025, octaves: 2, persistence: 0.3, lacunarity: 2 }
+          this.config.temperature
         );
 
         // Determine biome
@@ -76,6 +114,9 @@ export class MapGenerator {
 
         if (!elevationMap[y]) elevationMap[y] = [];
         elevationMap[y]![x] = elevation;
+
+        if (!moistureMap[y]) moistureMap[y] = [];
+        moistureMap[y]![x] = moisture;
 
         // Set ground tile based on biome and elevation
         const ground = this.getGroundTileForBiome(biome, elevation, moisture);
@@ -89,6 +130,9 @@ export class MapGenerator {
       objectLayer.push(objectRow);
     }
 
+    // 1.5 pass: Apply biome transition smoothing
+    this.applyBiomeTransitions(groundLayer, biomeMap, elevationMap, moistureMap, width, height);
+
     // Second pass: Add water features (rivers and lakes)
     this.generateWaterFeatures(groundLayer, elevationMap, width, height);
 
@@ -101,13 +145,35 @@ export class MapGenerator {
     // Find suitable spawn point
     const playerSpawn = this.findSpawnPoint(groundLayer, objectLayer, width, height);
 
-    return {
+    // Build result with optional debug data
+    const result: MapData = {
       width,
       height,
       groundLayer,
       objectLayer,
       playerSpawn,
     };
+
+    // Include debug data if enabled
+    if (this.config.debug) {
+      result.biomeMap = biomeMap.map(row =>
+        row.map(biome => biome as string)
+      );
+      result.elevationMap = elevationMap;
+      console.log(`[MapGenerator] Debug mode enabled. Seed: ${this.seed}`);
+      console.log(`[MapGenerator] Spawn point: (${playerSpawn.x}, ${playerSpawn.y})`);
+
+      // Log biome distribution
+      const biomeCounts: Record<string, number> = {};
+      for (const row of biomeMap) {
+        for (const biome of row) {
+          biomeCounts[biome] = (biomeCounts[biome] || 0) + 1;
+        }
+      }
+      console.log('[MapGenerator] Biome distribution:', biomeCounts);
+    }
+
+    return result;
   }
 
   private getMultiOctaveNoise(
@@ -164,6 +230,175 @@ export class MapGenerator {
       default:
         return TILE_INDICES.GRASS;
     }
+  }
+
+  /**
+   * Apply biome transition smoothing for natural gradual transitions between biomes.
+   * Uses weighted blending based on neighboring biomes and noise for variety.
+   */
+  private applyBiomeTransitions(
+    groundLayer: number[][],
+    biomeMap: BiomeType[][],
+    elevationMap: number[][],
+    moistureMap: number[][],
+    width: number,
+    height: number
+  ): void {
+    // Create a copy to avoid modifying while iterating
+    const newGroundLayer: number[][] = groundLayer.map(row => [...row]);
+
+    for (let y = 1; y < height - 1; y++) {
+      for (let x = 1; x < width - 1; x++) {
+        const currentBiome = biomeMap[y]?.[x];
+        if (currentBiome === undefined) continue;
+
+        // Skip water - it doesn't transition
+        if (currentBiome === BiomeType.OCEAN) continue;
+
+        // Get neighboring biomes
+        const neighbors = this.getNeighborBiomes(biomeMap, x, y, width, height);
+
+        // Check if this is an edge tile (has different neighbors)
+        const uniqueNeighbors = new Set(neighbors.filter(b => b !== currentBiome));
+
+        if (uniqueNeighbors.size > 0) {
+          // This is a transition tile - apply blending
+          const elevation = elevationMap[y]?.[x] ?? 0;
+          const moisture = moistureMap[y]?.[x] ?? 0;
+
+          // Use transition noise to add variety
+          const transitionValue = this.transitionNoise(x * 0.15, y * 0.15);
+
+          // Calculate weighted transition
+          const blendedTile = this.calculateTransitionTile(
+            currentBiome,
+            Array.from(uniqueNeighbors),
+            elevation,
+            moisture,
+            transitionValue
+          );
+
+          const row = newGroundLayer[y];
+          if (row) row[x] = blendedTile;
+        }
+      }
+    }
+
+    // Copy back the modified layer
+    for (let y = 0; y < height; y++) {
+      const srcRow = newGroundLayer[y];
+      const dstRow = groundLayer[y];
+      if (srcRow && dstRow) {
+        for (let x = 0; x < width; x++) {
+          const tile = srcRow[x];
+          if (tile !== undefined) {
+            dstRow[x] = tile;
+          }
+        }
+      }
+    }
+  }
+
+  private getNeighborBiomes(
+    biomeMap: BiomeType[][],
+    x: number,
+    y: number,
+    width: number,
+    height: number
+  ): BiomeType[] {
+    const neighbors: BiomeType[] = [];
+    const offsets = [
+      { dx: -1, dy: 0 }, { dx: 1, dy: 0 },
+      { dx: 0, dy: -1 }, { dx: 0, dy: 1 },
+      { dx: -1, dy: -1 }, { dx: 1, dy: -1 },
+      { dx: -1, dy: 1 }, { dx: 1, dy: 1 },
+    ];
+
+    for (const { dx, dy } of offsets) {
+      const nx = x + dx;
+      const ny = y + dy;
+
+      if (nx >= 0 && nx < width && ny >= 0 && ny < height) {
+        const biome = biomeMap[ny]?.[nx];
+        if (biome !== undefined) {
+          neighbors.push(biome);
+        }
+      }
+    }
+
+    return neighbors;
+  }
+
+  private calculateTransitionTile(
+    currentBiome: BiomeType,
+    neighborBiomes: BiomeType[],
+    elevation: number,
+    moisture: number,
+    transitionNoise: number
+  ): number {
+    // Define transition rules between biomes
+    const currentTile = this.getGroundTileForBiome(currentBiome, elevation, moisture);
+
+    // Priority transitions - some biome transitions should use specific tiles
+    for (const neighborBiome of neighborBiomes) {
+      // Beach transitions
+      if ((currentBiome === BiomeType.OCEAN && neighborBiome !== BiomeType.OCEAN) ||
+          (neighborBiome === BiomeType.OCEAN && currentBiome !== BiomeType.OCEAN)) {
+        // Shore/beach transition
+        if (transitionNoise > -0.2) {
+          return TILE_INDICES.SAND;
+        }
+      }
+
+      // Forest to plains - use dirt path occasionally
+      if ((currentBiome === BiomeType.FOREST && neighborBiome === BiomeType.PLAINS) ||
+          (currentBiome === BiomeType.PLAINS && neighborBiome === BiomeType.FOREST)) {
+        if (transitionNoise > 0.3) {
+          return TILE_INDICES.DIRT;
+        }
+      }
+
+      // Mountain transitions - use dirt at lower elevations
+      if (currentBiome === BiomeType.MOUNTAINS || neighborBiome === BiomeType.MOUNTAINS) {
+        if (elevation < 0.4 && transitionNoise > 0) {
+          return TILE_INDICES.DIRT;
+        }
+        if (elevation < 0.35) {
+          return TILE_INDICES.GRASS;
+        }
+      }
+
+      // Desert transitions - sand/dirt blend
+      if ((currentBiome === BiomeType.DESERT && neighborBiome === BiomeType.PLAINS) ||
+          (currentBiome === BiomeType.PLAINS && neighborBiome === BiomeType.DESERT)) {
+        if (transitionNoise > 0.2) {
+          return TILE_INDICES.DIRT;
+        }
+        if (transitionNoise > -0.2) {
+          return TILE_INDICES.SAND;
+        }
+      }
+
+      // Swamp transitions - mud at edges
+      if (currentBiome === BiomeType.SWAMP || neighborBiome === BiomeType.SWAMP) {
+        if (transitionNoise > 0.1 && moisture < 0.5) {
+          return TILE_INDICES.MUD;
+        }
+      }
+
+      // Tundra transitions - mix snow with grass/dirt
+      if ((currentBiome === BiomeType.TUNDRA && neighborBiome !== BiomeType.TUNDRA) ||
+          (neighborBiome === BiomeType.TUNDRA && currentBiome !== BiomeType.TUNDRA)) {
+        if (transitionNoise > 0.2) {
+          return TILE_INDICES.DIRT;
+        }
+        if (transitionNoise > -0.1) {
+          return TILE_INDICES.GRASS;
+        }
+      }
+    }
+
+    return currentTile;
   }
 
   private generateWaterFeatures(
@@ -264,40 +499,55 @@ export class MapGenerator {
     width: number,
     height: number
   ): void {
+    // Use multi-octave noise for better clustering
+    const clusterNoise = this.getMultiOctaveNoise.bind(this, this.resourceNoise);
+
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
         const biome = biomeMap[y]?.[x];
         const elevation = elevationMap[y]?.[x];
         if (biome === undefined || elevation === undefined) continue;
 
+        // Get density multiplier for this biome
+        const densityMultiplier = this.config.resourceDensity[biome] ?? 1.0;
+        if (densityMultiplier === 0) continue;
+
         // Use noise for natural clustering
-        const resourceValue = this.resourceNoise(x * 0.1, y * 0.1);
+        const resourceValue = clusterNoise(x, y, this.config.resource);
+
+        // Apply density multiplier to thresholds (lower threshold = more resources)
+        const adjustedThreshold = (threshold: number) => threshold / densityMultiplier;
 
         // Skip if tile already has something
         const objectRow = objectLayer[y];
         if (!objectRow || objectRow[x] !== TILE_INDICES.EMPTY) continue;
 
+        // Add spacing check to prevent over-clustering
+        if (this.hasNearbyResource(objectLayer, x, y, width, height, 1)) {
+          continue;
+        }
+
         switch (biome) {
           case BiomeType.FOREST:
             // Dense trees in clusters
-            if (resourceValue > 0.2) {
+            if (resourceValue > adjustedThreshold(0.15)) {
               objectRow[x] = TILE_INDICES.TREE;
-            } else if (resourceValue > -0.3 && resourceValue < -0.2) {
+            } else if (resourceValue > adjustedThreshold(-0.35) && resourceValue < adjustedThreshold(-0.2)) {
               objectRow[x] = TILE_INDICES.BUSH;
-            } else if (resourceValue > -0.5 && resourceValue < -0.4) {
+            } else if (resourceValue > adjustedThreshold(-0.55) && resourceValue < adjustedThreshold(-0.4)) {
               objectRow[x] = TILE_INDICES.MUSHROOM;
             }
             break;
 
           case BiomeType.PLAINS:
-            // Scattered trees and bushes
-            if (resourceValue > 0.5) {
+            // Scattered trees and bushes - more open for farming
+            if (resourceValue > adjustedThreshold(0.55)) {
               objectRow[x] = TILE_INDICES.TREE;
-            } else if (resourceValue > 0.3 && resourceValue < 0.4) {
+            } else if (resourceValue > adjustedThreshold(0.35) && resourceValue < adjustedThreshold(0.45)) {
               objectRow[x] = TILE_INDICES.BUSH;
-            } else if (resourceValue > -0.6 && resourceValue < -0.5) {
+            } else if (resourceValue > adjustedThreshold(-0.55) && resourceValue < adjustedThreshold(-0.45)) {
               objectRow[x] = TILE_INDICES.FLOWER_RED;
-            } else if (resourceValue > -0.7 && resourceValue < -0.6) {
+            } else if (resourceValue > adjustedThreshold(-0.65) && resourceValue < adjustedThreshold(-0.55)) {
               objectRow[x] = TILE_INDICES.FLOWER_YELLOW;
             }
             break;
@@ -364,6 +614,35 @@ export class MapGenerator {
         }
       }
     }
+  }
+
+  /**
+   * Check if there's already a resource nearby to prevent over-clustering
+   */
+  private hasNearbyResource(
+    objectLayer: number[][],
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    radius: number
+  ): boolean {
+    for (let dy = -radius; dy <= radius; dy++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        if (dx === 0 && dy === 0) continue;
+
+        const nx = x + dx;
+        const ny = y + dy;
+
+        if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+
+        const tile = objectLayer[ny]?.[nx];
+        if (tile !== undefined && tile !== TILE_INDICES.EMPTY) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   private generatePointsOfInterest(
@@ -516,30 +795,114 @@ export class MapGenerator {
     width: number,
     height: number
   ): { x: number; y: number } {
-    // Try to find a clear grass area near center
+    // Try to find a clear grass area near center with enough room around it
     const centerX = Math.floor(width / 2);
     const centerY = Math.floor(height / 2);
+    const searchRadius = 30;
+    const clearRadius = 3; // Area around spawn that should be clear
 
-    const searchRadius = 20;
+    // First pass: find a suitable spawn location
+    let spawnPoint: { x: number; y: number } | null = null;
 
-    for (let radius = 0; radius < searchRadius; radius++) {
-      for (let angle = 0; angle < Math.PI * 2; angle += 0.5) {
+    for (let radius = 0; radius < searchRadius && !spawnPoint; radius++) {
+      for (let angle = 0; angle < Math.PI * 2; angle += 0.3) {
         const x = Math.floor(centerX + Math.cos(angle) * radius);
         const y = Math.floor(centerY + Math.sin(angle) * radius);
 
-        if (x < 0 || x >= width || y < 0 || y >= height) continue;
+        if (x < clearRadius || x >= width - clearRadius ||
+            y < clearRadius || y >= height - clearRadius) continue;
 
-        const ground = groundLayer[y]?.[x];
-        const object = objectLayer[y]?.[x];
-
-        // Check if it's grass and no object
-        if (ground === TILE_INDICES.GRASS && object === TILE_INDICES.EMPTY) {
-          return { x, y };
+        // Check if the spawn area is suitable
+        if (this.isValidSpawnArea(groundLayer, objectLayer, x, y, width, height, clearRadius)) {
+          spawnPoint = { x, y };
+          break;
         }
       }
     }
 
-    // Fallback to center
-    return { x: centerX, y: centerY };
+    // Fallback to center if no suitable spot found
+    if (!spawnPoint) {
+      spawnPoint = { x: centerX, y: centerY };
+    }
+
+    // Clear the area around spawn point
+    this.clearSpawnArea(groundLayer, objectLayer, spawnPoint.x, spawnPoint.y, width, height, clearRadius);
+
+    return spawnPoint;
+  }
+
+  /**
+   * Check if a location has enough clear area for spawn
+   */
+  private isValidSpawnArea(
+    groundLayer: number[][],
+    objectLayer: number[][],
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    radius: number
+  ): boolean {
+    let clearTiles = 0;
+    let totalTiles = 0;
+
+    for (let dy = -radius; dy <= radius; dy++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        const nx = x + dx;
+        const ny = y + dy;
+
+        if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+
+        totalTiles++;
+        const ground = groundLayer[ny]?.[nx];
+        const object = objectLayer[ny]?.[nx];
+
+        // Check if walkable ground (not water) and no blocking object
+        if (ground !== undefined && ground !== TILE_INDICES.WATER &&
+            (object === undefined || object === TILE_INDICES.EMPTY)) {
+          clearTiles++;
+        }
+      }
+    }
+
+    // Require at least 70% of the area to be clear
+    return clearTiles / totalTiles >= 0.7;
+  }
+
+  /**
+   * Clear objects around spawn point to ensure safe spawn
+   */
+  private clearSpawnArea(
+    groundLayer: number[][],
+    objectLayer: number[][],
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    radius: number
+  ): void {
+    for (let dy = -radius; dy <= radius; dy++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        const nx = x + dx;
+        const ny = y + dy;
+
+        if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+
+        // Clear any objects in the spawn area
+        const objectRow = objectLayer[ny];
+        if (objectRow) {
+          objectRow[nx] = TILE_INDICES.EMPTY;
+        }
+
+        // Ensure ground is walkable (convert water to grass if needed)
+        const groundRow = groundLayer[ny];
+        if (groundRow) {
+          const ground = groundRow[nx];
+          if (ground === TILE_INDICES.WATER) {
+            groundRow[nx] = TILE_INDICES.GRASS;
+          }
+        }
+      }
+    }
   }
 }

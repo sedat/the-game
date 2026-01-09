@@ -9,6 +9,9 @@ export interface MapData {
   groundLayer: number[][];
   objectLayer: number[][];
   playerSpawn: { x: number; y: number };
+  // Optional debug data
+  biomeMap?: string[][];
+  elevationMap?: number[][];
 }
 
 export interface TileState {
