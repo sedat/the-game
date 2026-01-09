@@ -8,9 +8,18 @@ export interface GridPosition {
   y: number;
 }
 
+// Frame indices for 8-frame player sprite
+const PLAYER_FRAMES = {
+  [Direction.DOWN]: { stand: 0, walk: 1 },
+  [Direction.LEFT]: { stand: 2, walk: 3 },
+  [Direction.RIGHT]: { stand: 4, walk: 5 },
+  [Direction.UP]: { stand: 6, walk: 7 },
+};
+
 export class RemotePlayer {
   private scene: Phaser.Scene;
   private sprite: Phaser.GameObjects.Sprite;
+  private shadow: Phaser.GameObjects.Ellipse;
   private nameLabel: Phaser.GameObjects.Text;
   private healthBar: Phaser.GameObjects.Graphics;
 
@@ -40,6 +49,10 @@ export class RemotePlayer {
     const pixelX = state.x * TILE_SIZE + TILE_SIZE / 2;
     const pixelY = state.y * TILE_SIZE + TILE_SIZE / 2;
     this.pixelPosition = { x: pixelX, y: pixelY };
+
+    // Create shadow underneath player
+    this.shadow = scene.add.ellipse(pixelX, pixelY + 6, 12, 6, 0x000000, 0.3);
+    this.shadow.setDepth(9);
 
     // Create sprite with tint
     this.sprite = scene.add.sprite(pixelX, pixelY, 'player', 0);
@@ -95,6 +108,7 @@ export class RemotePlayer {
     }
 
     this.isInterpolating = true;
+    this.updateAnimation(); // Switch to walking frame
     const targetPixelX = this.targetPosition.x * TILE_SIZE + TILE_SIZE / 2;
     const targetPixelY = this.targetPosition.y * TILE_SIZE + TILE_SIZE / 2;
 
@@ -109,8 +123,10 @@ export class RemotePlayer {
       this.pixelPosition = { x: targetPixelX, y: targetPixelY };
       this.gridPosition = { ...this.targetPosition };
       this.sprite.setPosition(targetPixelX, targetPixelY);
+      this.shadow.setPosition(targetPixelX, targetPixelY + 6);
       this.updateUIPositions();
       this.isInterpolating = false;
+      this.updateAnimation(); // Switch back to standing frame
       return;
     }
 
@@ -125,31 +141,22 @@ export class RemotePlayer {
       ease: 'Linear',
       onUpdate: () => {
         this.sprite.setPosition(this.pixelPosition.x, this.pixelPosition.y);
+        this.shadow.setPosition(this.pixelPosition.x, this.pixelPosition.y + 6);
         this.updateUIPositions();
       },
       onComplete: () => {
         this.gridPosition = { ...this.targetPosition };
         this.isInterpolating = false;
+        this.updateAnimation(); // Switch back to standing frame
       },
     });
   }
 
   // Update sprite animation based on facing direction
   private updateAnimation(): void {
-    switch (this.facing) {
-      case Direction.DOWN:
-        this.sprite.setFrame(0);
-        break;
-      case Direction.LEFT:
-        this.sprite.setFrame(1);
-        break;
-      case Direction.RIGHT:
-        this.sprite.setFrame(2);
-        break;
-      case Direction.UP:
-        this.sprite.setFrame(3);
-        break;
-    }
+    const frames = PLAYER_FRAMES[this.facing];
+    // Use walking frame if interpolating, standing frame otherwise
+    this.sprite.setFrame(this.isInterpolating ? frames.walk : frames.stand);
   }
 
   // Update name label and health bar positions
@@ -207,6 +214,7 @@ export class RemotePlayer {
   // Clean up
   destroy(): void {
     this.scene.tweens.killTweensOf(this.pixelPosition);
+    this.shadow.destroy();
     this.sprite.destroy();
     this.nameLabel.destroy();
     this.healthBar.destroy();

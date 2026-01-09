@@ -1269,20 +1269,24 @@ export class BootScene extends Phaser.Scene {
   private generatePlayer(): void {
     const g = this.make.graphics({ x: 0, y: 0 });
 
-    // Create 4 frames for player (down, left, right, up)
-    for (let i = 0; i < 4; i++) {
-      this.drawPlayerFrame(g, i * TILE_SIZE, 0, i);
+    // Create 8 frames for player (2 per direction: standing, walking)
+    // Frame layout: down-stand(0), down-walk(1), left-stand(2), left-walk(3),
+    //               right-stand(4), right-walk(5), up-stand(6), up-walk(7)
+    for (let dir = 0; dir < 4; dir++) {
+      // Standing frame
+      this.drawPlayerFrame(g, (dir * 2) * TILE_SIZE, 0, dir, false);
+      // Walking frame
+      this.drawPlayerFrame(g, (dir * 2 + 1) * TILE_SIZE, 0, dir, true);
     }
 
-    g.generateTexture('player', 4 * TILE_SIZE, TILE_SIZE);
+    g.generateTexture('player', 8 * TILE_SIZE, TILE_SIZE);
     g.destroy();
 
     // Add spritesheet frames
     const texture = this.textures.get('player');
-    texture.add(0, 0, 0, 0, TILE_SIZE, TILE_SIZE);
-    texture.add(1, 0, TILE_SIZE, 0, TILE_SIZE, TILE_SIZE);
-    texture.add(2, 0, TILE_SIZE * 2, 0, TILE_SIZE, TILE_SIZE);
-    texture.add(3, 0, TILE_SIZE * 3, 0, TILE_SIZE, TILE_SIZE);
+    for (let i = 0; i < 8; i++) {
+      texture.add(i, 0, i * TILE_SIZE, 0, TILE_SIZE, TILE_SIZE);
+    }
   }
 
   private generateEnemies(): void {
@@ -1365,80 +1369,108 @@ export class BootScene extends Phaser.Scene {
     }
   }
 
-  private drawPlayerFrame(g: Phaser.GameObjects.Graphics, x: number, y: number, direction: number): void {
+  private drawPlayerFrame(g: Phaser.GameObjects.Graphics, x: number, y: number, direction: number, isWalking: boolean = false): void {
     const P = PALETTE.player;
 
-    // Shadow
+    // Walking animation offsets for legs
+    const legOffset = isWalking ? 1 : 0;
+    const bodyBob = isWalking ? -1 : 0; // Slight bob up when walking
+
+    // Shadow (slightly larger when walking to show motion)
     g.fillStyle(0x000000, 0.25);
-    g.fillEllipse(x + 8, y + 15, 8, 3);
+    g.fillEllipse(x + 8, y + 15, isWalking ? 9 : 8, 3);
 
-    // Shoes
+    // Shoes with walking animation
     g.fillStyle(P.shoes, 1);
-    g.fillRect(x + 5, y + 13, 2, 2);
-    g.fillRect(x + 9, y + 13, 2, 2);
+    if (isWalking) {
+      // One foot forward, one back for walking animation
+      if (direction === 0 || direction === 3) { // Front/Back
+        g.fillRect(x + 4, y + 13 - legOffset, 2, 2);
+        g.fillRect(x + 10, y + 13 + legOffset, 2, 2);
+      } else if (direction === 1) { // Left
+        g.fillRect(x + 5, y + 12, 2, 3); // Foot stepping
+        g.fillRect(x + 9, y + 14, 2, 1);
+      } else { // Right
+        g.fillRect(x + 5, y + 14, 2, 1);
+        g.fillRect(x + 9, y + 12, 2, 3); // Foot stepping
+      }
+    } else {
+      g.fillRect(x + 5, y + 13, 2, 2);
+      g.fillRect(x + 9, y + 13, 2, 2);
+    }
 
-    // Pants
+    // Pants with walking animation
     g.fillStyle(P.pants, 1);
-    g.fillRect(x + 5, y + 10, 6, 4);
+    if (isWalking) {
+      if (direction === 0 || direction === 3) { // Front/Back
+        g.fillRect(x + 4, y + 10 + bodyBob, 3, 4);
+        g.fillRect(x + 9, y + 10 + bodyBob, 3, 4);
+      } else {
+        g.fillRect(x + 5, y + 10 + bodyBob, 6, 4);
+      }
+    } else {
+      g.fillRect(x + 5, y + 10, 6, 4);
+    }
     g.fillStyle(P.pantsLight, 1);
-    g.fillRect(x + 6, y + 10, 2, 2);
+    g.fillRect(x + 6, y + 10 + bodyBob, 2, 2);
 
     // Shirt body
     g.fillStyle(P.shirt, 1);
-    g.fillRect(x + 5, y + 6, 6, 5);
+    g.fillRect(x + 5, y + 6 + bodyBob, 6, 5);
     g.fillStyle(P.shirtLight, 1);
-    g.fillRect(x + 6, y + 6, 3, 3);
+    g.fillRect(x + 6, y + 6 + bodyBob, 3, 3);
 
-    // Arms based on direction
+    // Arms based on direction (with swing for walking)
     g.fillStyle(P.skin, 1);
+    const armSwing = isWalking ? 1 : 0;
     if (direction === 1) { // Left
-      g.fillRect(x + 3, y + 7, 2, 4);
+      g.fillRect(x + 3, y + 7 + bodyBob - armSwing, 2, 4);
       g.fillStyle(P.skinShadow, 1);
-      g.fillRect(x + 3, y + 10, 2, 1);
+      g.fillRect(x + 3, y + 10 + bodyBob - armSwing, 2, 1);
     } else if (direction === 2) { // Right
-      g.fillRect(x + 11, y + 7, 2, 4);
+      g.fillRect(x + 11, y + 7 + bodyBob + armSwing, 2, 4);
       g.fillStyle(P.skinShadow, 1);
-      g.fillRect(x + 11, y + 10, 2, 1);
-    } else { // Front/Back - both arms
-      g.fillRect(x + 3, y + 7, 2, 4);
-      g.fillRect(x + 11, y + 7, 2, 4);
+      g.fillRect(x + 11, y + 10 + bodyBob + armSwing, 2, 1);
+    } else { // Front/Back - both arms with opposite swing
+      g.fillRect(x + 3, y + 7 + bodyBob - armSwing, 2, 4);
+      g.fillRect(x + 11, y + 7 + bodyBob + armSwing, 2, 4);
       g.fillStyle(P.skinShadow, 1);
-      g.fillRect(x + 3, y + 10, 2, 1);
-      g.fillRect(x + 11, y + 10, 2, 1);
+      g.fillRect(x + 3, y + 10 + bodyBob - armSwing, 2, 1);
+      g.fillRect(x + 11, y + 10 + bodyBob + armSwing, 2, 1);
     }
 
     // Head
     g.fillStyle(P.skin, 1);
-    g.fillRect(x + 5, y + 1, 6, 6);
+    g.fillRect(x + 5, y + 1 + bodyBob, 6, 6);
     g.fillStyle(P.skinShadow, 1);
-    g.fillRect(x + 5, y + 5, 6, 2);
+    g.fillRect(x + 5, y + 5 + bodyBob, 6, 2);
 
     // Hair
     g.fillStyle(P.hair, 1);
     if (direction === 3) { // Back view
-      g.fillRect(x + 5, y + 0, 6, 4);
+      g.fillRect(x + 5, y + 0 + bodyBob, 6, 4);
     } else {
-      g.fillRect(x + 5, y + 0, 6, 2);
-      g.fillRect(x + 5, y + 2, 1, 1);
-      g.fillRect(x + 10, y + 2, 1, 1);
+      g.fillRect(x + 5, y + 0 + bodyBob, 6, 2);
+      g.fillRect(x + 5, y + 2 + bodyBob, 1, 1);
+      g.fillRect(x + 10, y + 2 + bodyBob, 1, 1);
     }
     g.fillStyle(P.hairHighlight, 1);
-    g.fillRect(x + 7, y + 0, 2, 1);
+    g.fillRect(x + 7, y + 0 + bodyBob, 2, 1);
 
     // Face (front and sides only)
     if (direction !== 3) {
       // Eyes
       g.fillStyle(0x2d3748, 1);
       if (direction === 0) { // Front
-        g.fillRect(x + 6, y + 3, 1, 1);
-        g.fillRect(x + 9, y + 3, 1, 1);
+        g.fillRect(x + 6, y + 3 + bodyBob, 1, 1);
+        g.fillRect(x + 9, y + 3 + bodyBob, 1, 1);
         // Eye shine
         g.fillStyle(0xffffff, 1);
-        g.fillRect(x + 6, y + 3, 1, 1);
+        g.fillRect(x + 6, y + 3 + bodyBob, 1, 1);
       } else if (direction === 1) { // Left
-        g.fillRect(x + 6, y + 3, 1, 1);
+        g.fillRect(x + 6, y + 3 + bodyBob, 1, 1);
       } else { // Right
-        g.fillRect(x + 9, y + 3, 1, 1);
+        g.fillRect(x + 9, y + 3 + bodyBob, 1, 1);
       }
     }
   }
@@ -1949,7 +1981,7 @@ export class BootScene extends Phaser.Scene {
   }
 
   private createAnimations(): void {
-    // Player animations
+    // Player idle animations (8-frame layout: down 0-1, left 2-3, right 4-5, up 6-7)
     this.anims.create({
       key: 'player-idle-down',
       frames: [{ key: 'player', frame: 0 }],
@@ -1957,18 +1989,56 @@ export class BootScene extends Phaser.Scene {
     });
     this.anims.create({
       key: 'player-idle-left',
-      frames: [{ key: 'player', frame: 1 }],
-      frameRate: 1,
-    });
-    this.anims.create({
-      key: 'player-idle-right',
       frames: [{ key: 'player', frame: 2 }],
       frameRate: 1,
     });
     this.anims.create({
-      key: 'player-idle-up',
-      frames: [{ key: 'player', frame: 3 }],
+      key: 'player-idle-right',
+      frames: [{ key: 'player', frame: 4 }],
       frameRate: 1,
+    });
+    this.anims.create({
+      key: 'player-idle-up',
+      frames: [{ key: 'player', frame: 6 }],
+      frameRate: 1,
+    });
+
+    // Player walking animations (2-frame cycle for each direction)
+    this.anims.create({
+      key: 'player-walk-down',
+      frames: [
+        { key: 'player', frame: 0 },
+        { key: 'player', frame: 1 },
+      ],
+      frameRate: 8,
+      repeat: -1,
+    });
+    this.anims.create({
+      key: 'player-walk-left',
+      frames: [
+        { key: 'player', frame: 2 },
+        { key: 'player', frame: 3 },
+      ],
+      frameRate: 8,
+      repeat: -1,
+    });
+    this.anims.create({
+      key: 'player-walk-right',
+      frames: [
+        { key: 'player', frame: 4 },
+        { key: 'player', frame: 5 },
+      ],
+      frameRate: 8,
+      repeat: -1,
+    });
+    this.anims.create({
+      key: 'player-walk-up',
+      frames: [
+        { key: 'player', frame: 6 },
+        { key: 'player', frame: 7 },
+      ],
+      frameRate: 8,
+      repeat: -1,
     });
 
     // Slime animations

@@ -21,12 +21,21 @@ export interface NetworkPlayerState {
   color: number;
 }
 
+// Frame indices for 8-frame player sprite
+const PLAYER_FRAMES = {
+  [Direction.DOWN]: { stand: 0, walk: 1 },
+  [Direction.LEFT]: { stand: 2, walk: 3 },
+  [Direction.RIGHT]: { stand: 4, walk: 5 },
+  [Direction.UP]: { stand: 6, walk: 7 },
+};
+
 export class Player {
   private scene: Phaser.Scene;
   private sprite: Phaser.GameObjects.Sprite;
+  private shadow: Phaser.GameObjects.Ellipse;
   private gridPosition: GridPosition;
   private isMoving: boolean = false;
-  private moveSpeed: number = 150; // pixels per second
+  private moveSpeed: number = 180; // pixels per second (increased for better feel)
   private tileManager: TileManager;
   private facing: Direction = Direction.DOWN;
 
@@ -50,20 +59,24 @@ export class Player {
     const pixelX = startX * TILE_SIZE + TILE_SIZE / 2;
     const pixelY = startY * TILE_SIZE + TILE_SIZE / 2;
 
+    // Create shadow underneath player
+    this.shadow = scene.add.ellipse(pixelX, pixelY + 6, 12, 6, 0x000000, 0.3);
+    this.shadow.setDepth(9);
+
     this.sprite = scene.add.sprite(pixelX, pixelY, 'player', 0);
     this.sprite.setDepth(10);
   }
 
   move(direction: Direction): boolean {
-    if (this.isMoving) return false;
+    if (this.isMoving || this.isDead) return false;
 
     this.facing = direction;
-    this.updateAnimation();
 
     const targetPos = this.getTargetPosition(direction);
 
     // Check if target is walkable
     if (!this.tileManager.isWalkable(targetPos.x, targetPos.y)) {
+      this.playBumpAnimation(direction);
       return false;
     }
 
@@ -76,18 +89,75 @@ export class Player {
     const distance = TILE_SIZE;
     const duration = (distance / this.moveSpeed) * 1000;
 
+    // Play walking animation
+    this.playWalkAnimation();
+
+    // Tween sprite position with smooth easing
     this.scene.tweens.add({
       targets: this.sprite,
       x: targetPixelX,
       y: targetPixelY,
       duration,
-      ease: 'Linear',
+      ease: 'Cubic.easeOut',
       onComplete: () => {
         this.isMoving = false;
+        this.updateAnimation(); // Return to standing frame
       },
     });
 
+    // Tween shadow position
+    this.scene.tweens.add({
+      targets: this.shadow,
+      x: targetPixelX,
+      y: targetPixelY + 6,
+      duration,
+      ease: 'Cubic.easeOut',
+    });
+
     return true;
+  }
+
+  private playWalkAnimation(): void {
+    const animKey = `player-walk-${this.facing}`;
+    this.sprite.play(animKey, true);
+  }
+
+  private playBumpAnimation(direction: Direction): void {
+    // Small bump towards blocked tile
+    const bumpDistance = 2;
+    let bumpX = this.sprite.x;
+    let bumpY = this.sprite.y;
+
+    switch (direction) {
+      case Direction.UP:
+        bumpY -= bumpDistance;
+        break;
+      case Direction.DOWN:
+        bumpY += bumpDistance;
+        break;
+      case Direction.LEFT:
+        bumpX -= bumpDistance;
+        break;
+      case Direction.RIGHT:
+        bumpX += bumpDistance;
+        break;
+    }
+
+    // Update facing direction
+    this.updateAnimation();
+
+    // Bump forward then back
+    this.scene.tweens.add({
+      targets: this.sprite,
+      x: bumpX,
+      y: bumpY,
+      duration: 50,
+      ease: 'Quad.easeOut',
+      yoyo: true,
+    });
+
+    // Small camera shake for feedback
+    this.scene.cameras.main.shake(50, 0.002);
   }
 
   private getTargetPosition(direction: Direction): GridPosition {
@@ -105,20 +175,10 @@ export class Player {
   }
 
   private updateAnimation(): void {
-    switch (this.facing) {
-      case Direction.DOWN:
-        this.sprite.setFrame(0);
-        break;
-      case Direction.LEFT:
-        this.sprite.setFrame(1);
-        break;
-      case Direction.RIGHT:
-        this.sprite.setFrame(2);
-        break;
-      case Direction.UP:
-        this.sprite.setFrame(3);
-        break;
-    }
+    // Stop any playing animation and set to standing frame
+    this.sprite.stop();
+    const frames = PLAYER_FRAMES[this.facing];
+    this.sprite.setFrame(frames.stand);
   }
 
   getFacingTile(): GridPosition {
@@ -155,26 +215,112 @@ export class Player {
     this.health = Math.max(0, this.health - amount);
     const died = this.health <= 0;
 
+    // Visual feedback for damage
+    this.playDamageEffect();
+
     if (died) {
       this.isDead = true;
+      this.playDeathAnimation();
+      this.scene.events.emit('player-died', { cause: 'combat' });
     }
 
     return { newHealth: this.health, died };
   }
 
+  private playDamageEffect(): void {
+    // Screen flash red
+    this.scene.cameras.main.flash(100, 255, 0, 0, false, (_camera: Phaser.Cameras.Scene2D.Camera, progress: number) => {
+      if (progress >= 1) {
+        // Flash complete
+      }
+    });
+
+    // Sprite flash white
+    this.sprite.setTint(0xffffff);
+    this.scene.time.delayedCall(100, () => {
+      this.sprite.clearTint();
+    });
+
+    // Camera shake
+    this.scene.cameras.main.shake(200, 0.005);
+
+    // Create damage particles
+    this.createDamageParticles();
+  }
+
+  private createDamageParticles(): void {
+    const x = this.sprite.x;
+    const y = this.sprite.y;
+
+    // Create simple damage particles
+    for (let i = 0; i < 5; i++) {
+      const particle = this.scene.add.circle(
+        x + Phaser.Math.Between(-4, 4),
+        y + Phaser.Math.Between(-4, 4),
+        2,
+        0xff4444
+      );
+      particle.setDepth(15);
+
+      this.scene.tweens.add({
+        targets: particle,
+        x: particle.x + Phaser.Math.Between(-10, 10),
+        y: particle.y + Phaser.Math.Between(-15, -5),
+        alpha: 0,
+        scale: 0.5,
+        duration: 300,
+        ease: 'Quad.easeOut',
+        onComplete: () => particle.destroy(),
+      });
+    }
+  }
+
+  private playDeathAnimation(): void {
+    // Spin, shrink, and fade out
+    this.scene.tweens.add({
+      targets: this.sprite,
+      angle: 360,
+      alpha: 0,
+      scale: 0,
+      duration: 800,
+      ease: 'Cubic.easeIn',
+    });
+
+    // Fade shadow
+    this.scene.tweens.add({
+      targets: this.shadow,
+      alpha: 0,
+      scale: 0,
+      duration: 800,
+      ease: 'Cubic.easeIn',
+    });
+  }
+
   setInvincible(duration: number): void {
     this.isInvincible = true;
 
-    // Flicker effect during invincibility
+    // More visible flicker effect during invincibility
     this.scene.tweens.add({
       targets: this.sprite,
-      alpha: 0.4,
-      duration: 100,
+      alpha: 0.3,
+      duration: 80,
       yoyo: true,
-      repeat: Math.floor(duration / 200),
+      repeat: Math.floor(duration / 160),
       onComplete: () => {
         this.sprite.setAlpha(1);
         this.isInvincible = false;
+      },
+    });
+
+    // Also flicker shadow
+    this.scene.tweens.add({
+      targets: this.shadow,
+      alpha: 0.15,
+      duration: 80,
+      yoyo: true,
+      repeat: Math.floor(duration / 160),
+      onComplete: () => {
+        this.shadow.setAlpha(0.3);
       },
     });
   }
@@ -196,6 +342,15 @@ export class Player {
         duration: 150,
         ease: 'Quad.easeOut',
       });
+
+      // Also move shadow
+      this.scene.tweens.add({
+        targets: this.shadow,
+        x: targetPixelX,
+        y: targetPixelY + 6,
+        duration: 150,
+        ease: 'Quad.easeOut',
+      });
     }
   }
 
@@ -214,13 +369,27 @@ export class Player {
   }
 
   respawnAt(x: number, y: number): void {
+    const pixelX = x * TILE_SIZE + TILE_SIZE / 2;
+    const pixelY = y * TILE_SIZE + TILE_SIZE / 2;
+
     this.gridPosition = { x, y };
-    this.sprite.setPosition(x * TILE_SIZE + TILE_SIZE / 2, y * TILE_SIZE + TILE_SIZE / 2);
     this.health = this.maxHealth;
     this.isDead = false;
     this.isMoving = false;
     this.isInvincible = false;
+
+    // Reset sprite
+    this.sprite.setPosition(pixelX, pixelY);
     this.sprite.setAlpha(1);
+    this.sprite.setScale(1);
+    this.sprite.setAngle(0);
+
+    // Reset shadow
+    this.shadow.setPosition(pixelX, pixelY + 6);
+    this.shadow.setAlpha(0.3);
+    this.shadow.setScale(1);
+
+    this.updateAnimation();
     this.setInvincible(2000); // 2 seconds of invincibility after respawn
   }
 
@@ -266,11 +435,16 @@ export class Player {
     this.health = data.health;
     this.isDead = this.health <= 0;
 
-    // Update sprite position
+    // Update sprite and shadow position
     const pixelX = data.x * TILE_SIZE + TILE_SIZE / 2;
     const pixelY = data.y * TILE_SIZE + TILE_SIZE / 2;
     this.sprite.setPosition(pixelX, pixelY);
+    this.shadow.setPosition(pixelX, pixelY + 6);
     this.updateAnimation();
+  }
+
+  getShadow(): Phaser.GameObjects.Ellipse {
+    return this.shadow;
   }
 
   // Multiplayer identity methods

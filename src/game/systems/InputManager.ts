@@ -18,8 +18,13 @@ export class InputManager {
   private interactKey: Phaser.Input.Keyboard.Key;
   private escKey: Phaser.Input.Keyboard.Key;
   private craftKey: Phaser.Input.Keyboard.Key;
+  private tabKey: Phaser.Input.Keyboard.Key;
+  private hotbarKeys: Phaser.Input.Keyboard.Key[];
   private lastDirection: Direction = Direction.DOWN;
   private enabled: boolean = true;
+
+  // Mouse wheel delta for hotbar scrolling
+  private wheelDelta: number = 0;
 
   constructor(scene: Phaser.Scene) {
     const keyboard = scene.input.keyboard;
@@ -37,6 +42,25 @@ export class InputManager {
     this.interactKey = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.E);
     this.escKey = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.ESC);
     this.craftKey = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.C);
+    this.tabKey = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.TAB);
+
+    // Hotbar keys 1-9
+    this.hotbarKeys = [
+      keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.ONE),
+      keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.TWO),
+      keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.THREE),
+      keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.FOUR),
+      keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.FIVE),
+      keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.SIX),
+      keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.SEVEN),
+      keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.EIGHT),
+      keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.NINE),
+    ];
+
+    // Listen for mouse wheel events
+    scene.input.on('wheel', (_pointer: Phaser.Input.Pointer, _gameObjects: Phaser.GameObjects.GameObject[], _deltaX: number, deltaY: number) => {
+      this.wheelDelta = deltaY;
+    });
   }
 
   getMovementDirection(): Direction | null {
@@ -109,6 +133,36 @@ export class InputManager {
   isCraftPressed(): boolean {
     if (!this.enabled) return false;
     return Phaser.Input.Keyboard.JustDown(this.craftKey);
+  }
+
+  isTabPressed(): boolean {
+    if (!this.enabled) return false;
+    return Phaser.Input.Keyboard.JustDown(this.tabKey);
+  }
+
+  // Returns 0-8 for keys 1-9, or -1 if no hotbar key pressed
+  getHotbarKeyPressed(): number {
+    if (!this.enabled) return -1;
+
+    for (let i = 0; i < this.hotbarKeys.length; i++) {
+      const key = this.hotbarKeys[i];
+      if (key && Phaser.Input.Keyboard.JustDown(key)) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  // Returns scroll direction: -1 for up, 1 for down, 0 for no scroll
+  getWheelScroll(): number {
+    if (!this.enabled) return 0;
+
+    const delta = this.wheelDelta;
+    this.wheelDelta = 0; // Reset after reading
+
+    if (delta > 0) return 1;
+    if (delta < 0) return -1;
+    return 0;
   }
 
   getLastDirection(): Direction {
